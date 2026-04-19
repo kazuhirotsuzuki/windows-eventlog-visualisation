@@ -1,0 +1,496 @@
+---
+title: "Windows Eventlog Analysis"
+author: "Kazuhiro Tsuzuki (kazuhiro.tsuzuki@gmail.com)"
+format: gfm
+editor: visual
+---
+
+# Variable
+
+```{r}
+# Input file
+dataFile <- "WindowsSystemEventlog.csv"
+
+# Eventlog filter
+exclude_filter_level <- c("Information")
+# include_filter_level <- c("Error")
+
+# WeekNo filter
+# include_weekNo <- c(24, 38)
+
+# Month filter
+# first_x_month <- 2
+last_x_month <- 3
+
+# Date filter
+# from_date <- "2026-03-01 00:00:00"
+# to_date <- "2026-03-31 23:59:59"
+
+dow_order <- c("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+table_width <- 400
+```
+
+# Library
+
+```{r}
+library(tidyverse)
+library(scales)
+library(gt)
+```
+
+# Load Data
+
+```{r}
+df <- read_csv(
+  dataFile,
+  col_types = cols(
+    Level = col_character(),
+    "Date and Time" = col_character(),
+    Source = col_character(),
+    "Event ID" = col_integer(),
+    "Task Category" = col_character()
+  )
+)
+
+df |> head(3)
+```
+
+## Missing Data Check
+
+```{r}
+# ~sum(is.na(.)) is equivalent to : equivalent to function(x) {sum(is.na(x))}
+df |> 
+  summarise_all( # process all columns
+    ~sum(        # define anonymous function
+      is.na(.)   # each column goes into "."
+    )
+  )
+```
+
+```{r}
+df <-
+  df |> drop_na()
+```
+
+# Pre-process
+
+```{r}
+# Date and Time: Date and Time -> DateTime
+# Event ID: Event -> to EventID
+df <-
+  df |> 
+    rename(
+      DateTime = "Date and Time",
+      EventID = "Event ID"
+    )
+```
+
+```{r}
+# DateTime: str -> DateTime
+# Level: str -> factor
+# EventID: str -> factor
+df <-
+  df |> 
+  mutate(
+    DateTime = mdy_hms(DateTime),
+    Level =  as_factor(Level),
+    EventID = as_factor(EventID)
+  )
+```
+
+```{r}
+# Add new columns: Year, Month, Day, Day of Week (Dow)
+df <-
+  df |> 
+    mutate(
+      Year = as.character(year(DateTime)),
+      Month = str_pad(month(DateTime), width = 2, pad = "0"),
+      Day = str_pad(day(DateTime), width = 2, pad = "0"),
+      Dow = wday(DateTime, label = TRUE, abbr = TRUE)
+    )
+```
+
+```{r}
+# Add new columns: YearMonth, YearMonthDay
+df <-
+  df |> 
+    mutate(
+      YearMonth = as.integer(paste(Year, Month, sep = "")),
+      YearMonthDay = as.integer(paste(Year, Month, Day, sep = ""))
+    )
+```
+
+```{r}
+# Year, Month, Day: str -> Int
+# Dow: str -> factor
+# Add new column: DowNo, WeekNo
+df <-
+  df |> 
+    mutate(
+      Year = as.integer(Year),
+      Month = as.integer(Month),
+      Day = as.integer(Day),
+      Dow = factor(Dow, levels = dow_order),
+      DowNo = wday(DateTime, week_start = 1),
+      WeekNo = week(DateTime)
+    )
+```
+
+# Basic Info
+
+## Log Levels
+
+```{r}
+loglevels <- df |> select(Level) |> unique()
+loglevels
+```
+
+## Data Collection Term
+
+```{r}
+begin <- df$DateTime |> min()  |>  format("%Y-%m-%d %H:%M:%S")
+end   <- df$DateTime |>  max() |>  format("%Y-%m-%d %H:%M:%S")
+cat(paste0("From ", begin, " to ", end))
+```
+
+# Eventlog Analysis
+
+## Eventlog Overview
+
+```{r}
+evtLevelCount <-
+  df |> 
+    summarise(
+      .by = Level,
+      Count = n()
+    ) |> arrange(Count) 
+
+total = sum(evtLevelCount$Count)
+
+evtLevelCount <-
+  evtLevelCount |> 
+    mutate(
+      Rate = Count / total
+    )
+```
+
+```{r}
+evtLevelCount |> 
+  gt() |> 
+  tab_header(
+    title = "Eventlog Summary",
+    subtitle = "Count and Rate by Level"
+  ) |> 
+  fmt_number(
+    columns = c(Count),
+    decimal = 0
+  ) |> 
+  fmt_percent(
+    columns = c(Rate),
+    decimals = 2
+  ) |> 
+  cols_label(
+    Level = "Event level",
+    Count = "Event Count",
+    Rate = "Rate"
+  ) |> 
+  tab_options(
+    table.width = px(table_width)
+  )
+```
+
+```{r}
+df |> 
+  ggplot(aes(x = fct_rev(fct_infreq(Level)), fill = Level)) +
+  geom_bar() +
+  scale_y_continuous(
+    labels = scales::label_comma(accuracy = 1),
+    breaks = function(x) unique(round(scales::breaks_pretty()(x)))
+  ) +
+  labs(
+    title = "Eventlog Summary", subtitle = "Count By Level",
+    x = "Event Level", y = "Count", fill = "Event Level"
+  )
+```
+
+## Filtter Eventlog
+
+### Exclude By Eventlog Level
+
+```{r}
+if(exists("exclude_filter_level")) {
+  df <-
+    df |> 
+    filter(
+      !Level %in% exclude_filter_level
+    ) |> 
+    mutate(
+      Level = droplevels(Level)
+    )
+}
+```
+
+### Include By Eventlog Level
+
+```{r}
+if(exists("include_filter_level")) {
+  df <-
+    df |> 
+    filter(
+      Level %in% include_filter_level
+    ) |> 
+    mutate(
+      Level = droplevels(Level)
+    )
+}
+```
+
+### Include By Week Number
+
+```{r}
+if(exists("include_weekNo")) {
+  df <-
+    df |> 
+      filter(WeekNo >= include_weekNo[1], WeekNo <= include_weekNo[2])
+}
+```
+
+### Include First X Month
+
+```{r}
+if(exists("first_x_month")) {
+  df <-
+    df |>
+      filter(
+        DateTime <= min(DateTime, na.rm = TRUE) %m+% months(first_x_month)
+      )
+}
+```
+
+### Include Last X Month
+
+```{r}
+if(exists("last_x_month")) {
+  df <-
+    df |>
+      filter(
+        DateTime >= max(DateTime, na.rm = TRUE) %m-% months(last_x_month)
+      )
+}
+```
+
+### Include Date
+
+```{r}
+if(exists("from_date")) {
+  df <-
+    df |> 
+      filter(
+        DateTime >= ymd_hms(from_date)
+      )
+}
+
+if(exists("to_date")) {
+  df <-
+    df |> 
+      filter(
+        DateTime <= ymd_hms(to_date)
+      )
+}
+```
+
+### Filter Result
+
+```{r}
+loglevels <- df |> select(Level) |> unique()
+loglevels <- as.character(loglevels$Level)
+loglevels
+```
+
+```{r}
+begin <- df$DateTime |> min()  |>  format("%Y-%m-%d %H:%M:%S")
+end   <- df$DateTime |>  max() |>  format("%Y-%m-%d %H:%M:%S")
+cat(paste0("From ", begin, " to ", end))
+```
+
+## Count By Year and Month
+
+```{r}
+df |> 
+  summarise(
+    .by = c(YearMonth, Level),
+    Count = n()
+  ) |> 
+  pivot_wider(
+    names_from = Level,
+    values_from = Count,
+    values_fill = 0
+  ) |> 
+  mutate(
+    Total = rowSums(across(-YearMonth))
+  ) |> 
+  arrange(YearMonth) |> 
+  gt() |> 
+  tab_header(
+    title = "Eventlog Summary",
+    subtitle = "Count by Year and Month"
+  ) |> 
+  fmt_number(
+    columns = c(loglevels, "Total"),
+    decimals = 0,
+    use_seps = TRUE
+  ) |> 
+  cols_label(
+    YearMonth = "Year and Month"
+  ) |> 
+  tab_options(
+    table.width = px(table_width)
+  )
+```
+
+```{r}
+df |> 
+  mutate(
+    YearMonth = as.character(YearMonth)
+  ) |> 
+  summarise(
+    .by = c(YearMonth, Level),
+    Count = n()
+  ) |> 
+  complete(YearMonth, Level, fill = list(Count = 0)) |> 
+  ggplot(aes(x = YearMonth, y = Count, fill = Level)) +
+  geom_col() +
+  scale_y_continuous(
+    labels = scales::label_comma(accuracy = 1),
+    breaks = function(x) unique(round(scales::breaks_pretty()(x)))
+  ) +
+  labs(
+    title = "Eventlog Summary", subtitle = "Count By Year and Month",
+    x = "Year and Month", y = "Count", fill = "Event Level"
+  )
+```
+
+## Count By Day of Week
+
+```{r}
+df |> 
+  summarise(
+    .by = c(Dow, DowNo, Level),
+    Count = n()
+  ) |> 
+  pivot_wider(
+    names_from = Level,
+    values_from = Count,
+    values_fill = 0
+  ) |> 
+  arrange(DowNo) |> 
+  select(-DowNo) |> 
+  mutate(
+    Total = rowSums(across(-Dow))
+  ) |> 
+  gt() |> 
+  tab_header(
+    title = "Eventlog Summary",
+    subtitle = "Count by Day of Week"
+  ) |> 
+  fmt_number(
+    columns = c(loglevels, "Total"),
+    decimals = 0,
+    use_seps = TRUE
+  ) |> 
+  cols_label(
+    Dow = "Day of Week"
+  ) |> 
+  tab_options(
+    table.width = px(table_width)
+  )
+```
+
+```{r}
+df |> 
+  summarise(
+    .by = c(Dow, Level),
+    Count = n()
+  ) |> 
+  complete(Dow, Level, fill = list(Count = 0)) |> 
+  ggplot(aes(x = Dow, y = Count, fill = Level)) +
+  geom_col() +
+  scale_y_continuous(
+    labels = scales::label_comma(accuracy = 1),
+    breaks = function(x) unique(round(scales::breaks_pretty()(x)))
+  ) +
+  labs(
+    title = "Eventlog Summary", subtitle = "Count By Day of Week",
+    x = "Day of Week", y = "Count", fill = "Event Level"
+  )
+```
+
+## Count By Week Number
+
+```{r}
+df |> 
+  summarise(
+    .by = c(WeekNo, Dow, Level),
+    Count = n()
+  ) |> 
+  complete(WeekNo, Dow, Level, fill = list(Count = 0)) |> 
+  ggplot(aes(x = Dow, y = Count, colour = as.factor(WeekNo), group = WeekNo)) +
+  geom_line() +
+  geom_point() + 
+  facet_wrap(~Level, scales = "free_y", ncol = 1) +
+  scale_y_continuous(
+    labels = scales::label_comma(accuracy = 1),
+    breaks = function(x) unique(round(scales::breaks_pretty()(x)))
+  ) +
+  labs(
+    title = "Eventlog Summary",
+    subtitle = "Count By Week Number",
+    x = "Day of Week", y = "Count", colour = "Week Number"
+  )
+```
+
+## Count By Hour
+
+```{r}
+df_summary <-
+  df |> 
+  mutate(
+    Hour = hour(DateTime)
+  ) |> 
+  summarise(
+    .by = c(WeekNo, Dow, Level, Hour),
+    Count = n()
+  ) |> 
+  complete(
+    WeekNo, Dow, Level, Hour = 0:23, fill = list(Count = 0)
+  )
+```
+
+```{r}
+combinations <-
+  df_summary |> 
+  distinct(Dow, Level) |> 
+  arrange(Dow, Level)
+```
+
+```{r}
+plot_hour_by_dow_level <- function(target_dow, target_level) {
+  df_summary |>
+    filter(Dow == target_dow, Level == target_level) |>
+    ggplot(aes(x = Hour, y = Count, colour = as.factor(WeekNo), group = WeekNo)) +
+    geom_line() +
+    scale_x_continuous(breaks = seq(0, 23, by = 1)) +
+    scale_y_continuous(
+      labels = scales::label_comma(accuracy = 1),
+      breaks = function(x) unique(round(scales::breaks_pretty()(x)))
+    ) +
+    labs(
+      title = paste0("Eventlog Summary (", target_dow, ", ", target_level, ")"),
+      subtitle = "Count By Hour",
+      x = "Hour", y = "Count", colour = "Week Number"
+    )
+}
+
+combinations |>
+  purrr::pwalk(\(Dow, Level) print(plot_hour_by_dow_level(Dow, Level)))
+```
